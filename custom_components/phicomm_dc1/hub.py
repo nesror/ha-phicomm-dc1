@@ -379,13 +379,10 @@ class Dc1Hub:
         if self._poll_task is not None:
             self._poll_task.cancel()
             self._poll_task = None
-        if self._server is not None:
-            self._server.close()
-            try:
-                await self._server.wait_closed()
-            except Exception:  # noqa: BLE001
-                LOGGER.debug("phicomm_dc1: error closing the server", exc_info=True)
-            self._server = None
+        # 先断插座连接，再等服务器收尾。Python 3.12 起 Server.wait_closed() 会
+        # 等所有 _handle_connection 协程退出，而那些协程只在读到 EOF 时才退出；
+        # DC1 心保持长连接不会自己断，先 wait_closed 就会永久挂住，
+        # 表现为配置项卡在 unload_in_progress、之后任何重载/改选项都超时。
         for plug in list(self.plugs.values()):
             if plug._query_handle is not None:  # noqa: SLF001
                 plug._query_handle.cancel()  # noqa: SLF001
@@ -396,6 +393,13 @@ class Dc1Hub:
                 except Exception:  # noqa: BLE001
                     pass
                 plug.writer = None
+        if self._server is not None:
+            self._server.close()
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), timeout=5)
+            except Exception:  # noqa: BLE001
+                LOGGER.debug("phicomm_dc1: error closing the server", exc_info=True)
+            self._server = None
 
     # ------------------------------------------------------------ inbound ---
     async def _handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
